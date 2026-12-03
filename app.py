@@ -195,13 +195,8 @@ def collect_weather_inputs(metadata):
             print("1 또는 2를 입력해 주세요.")
 
 
-def collect_user_inputs(metadata):
-    """예측에 필요한 날짜, 시간, 기상 및 공휴일 입력을 모읍니다."""
-    date_text, date_features = read_date_input(metadata)
-
-    hour = read_number("시간을 입력하세요 (0~23): ", 0, 23, require_integer=True)
-    weather_values = collect_weather_inputs(metadata)
-
+def collect_holiday_input(metadata):
+    """학습 데이터의 범주와 일치하는 공휴일 여부를 입력받습니다."""
     holiday_categories = metadata["categorical_values"]["Holiday"]
     if "Holiday" not in holiday_categories or "No Holiday" not in holiday_categories:
         raise ValueError("메타데이터에 Holiday와 No Holiday 범주가 모두 필요합니다.")
@@ -211,16 +206,38 @@ def collect_user_inputs(metadata):
     while True:
         holiday_choice = input("선택 (1 또는 2): ").strip()
         if holiday_choice == "1":
-            holiday = "Holiday"
-            break
+            return "Holiday"
         if holiday_choice == "2":
-            holiday = "No Holiday"
-            break
+            return "No Holiday"
         print("입력 오류: 1 또는 2를 선택해 주세요.")
+
+
+def collect_user_inputs(metadata):
+    """예측에 필요한 날짜, 시간, 기상 및 공휴일 입력을 모읍니다."""
+    date_text, date_features = read_date_input(metadata)
+
+    hour = read_number("시간을 입력하세요 (0~23): ", 0, 23, require_integer=True)
+    weather_values = collect_weather_inputs(metadata)
+    holiday = collect_holiday_input(metadata)
 
     # 키 이름은 train.py와 메타데이터에 기록된 열 이름을 그대로 사용합니다.
     return {
         "Hour": hour,
+        **weather_values,
+        "Seasons": date_features["Seasons"],
+        "Holiday": holiday,
+        "Weekday": date_features["Weekday"],
+        "_date": date_features["date"],
+    }
+
+
+def collect_comparison_inputs(metadata):
+    """시간대 비교를 위해 날짜와 공통 날씨 조건을 한 번씩 입력받습니다."""
+    date_text, date_features = read_date_input(metadata)
+    weather_values = collect_weather_inputs(metadata)
+    holiday = collect_holiday_input(metadata)
+
+    return {
         **weather_values,
         "Seasons": date_features["Seasons"],
         "Holiday": holiday,
@@ -245,6 +262,33 @@ def predict_rentals(model, input_values, metadata):
     model_input = build_model_input(input_values, metadata)
     prediction = float(model.predict(model_input)[0])
     return int(round(max(prediction, 0.0)))
+
+
+def predict_hourly_demand(model, shared_inputs, metadata):
+    """같은 조건에서 시각만 바꾸어 0시부터 23시까지 예측합니다."""
+    hourly_predictions = []
+    for hour in range(24):
+        input_values = {**shared_inputs, "Hour": hour}
+        hourly_predictions.append(
+            {
+                "hour": hour,
+                "rentals": predict_rentals(model, input_values, metadata),
+            }
+        )
+    return hourly_predictions
+
+
+def rank_hourly_predictions(hourly_predictions):
+    """예측값 기준 상·하위 세 시간대를 동률이면 이른 시간 순으로 정렬합니다."""
+    highest_demand = sorted(
+        hourly_predictions,
+        key=lambda item: (-item["rentals"], item["hour"]),
+    )[:3]
+    lowest_demand = sorted(
+        hourly_predictions,
+        key=lambda item: (item["rentals"], item["hour"]),
+    )[:3]
+    return highest_demand, lowest_demand
 
 
 def display_result(input_values, predicted_count):
@@ -290,6 +334,79 @@ def display_result(input_values, predicted_count):
     print("-" * 42)
 
 
+def display_hourly_comparison(shared_inputs, hourly_predictions):
+    """24시간 예측표, 정규화 막대그래프와 요약을 출력합니다."""
+    season_labels = {
+        "Spring": "봄",
+        "Summer": "여름",
+        "Autumn": "가을",
+        "Winter": "겨울",
+    }
+    weekday_labels = {
+        "Monday": "월요일",
+        "Tuesday": "화요일",
+        "Wednesday": "수요일",
+        "Thursday": "목요일",
+        "Friday": "금요일",
+        "Saturday": "토요일",
+        "Sunday": "일요일",
+    }
+    holiday_label = (
+        "공휴일"
+        if shared_inputs["Holiday"] == "Holiday"
+        else "공휴일 아님"
+    )
+
+    print("\n" + "=" * 58)
+    print(
+        f"날짜: {shared_inputs['_date']:%Y-%m-%d} "
+        f"({weekday_labels[shared_inputs['Weekday']]}, "
+        f"{season_labels[shared_inputs['Seasons']]}) | "
+        f"공휴일 여부: {holiday_label}"
+    )
+    print(
+        f"기온 {shared_inputs['Temperature(°C)']:.1f}°C, "
+        f"습도 {shared_inputs['Humidity(%)']}%, "
+        f"풍속 {shared_inputs['Wind speed (m/s)']:.1f}m/s, "
+        f"강수량 {shared_inputs['Rainfall(mm)']:g}mm, "
+        f"적설량 {shared_inputs['Snowfall (cm)']:g}cm"
+    )
+
+    print("\n시간순 예상 대여 건수")
+    print("시간   예상 대여량")
+    for item in hourly_predictions:
+        print(f"{item['hour']:02d}시   {item['rentals']:,}대")
+
+    maximum_demand = max(item["rentals"] for item in hourly_predictions)
+    bar_width = 40
+    print("\n시간대별 수요 비교 (최대값 기준 정규화)")
+    for item in hourly_predictions:
+        if maximum_demand == 0:
+            bar_length = 0
+        else:
+            bar_length = round(item["rentals"] / maximum_demand * bar_width)
+        bar = "#" * bar_length
+        print(f"{item['hour']:02d}시 |{bar:<{bar_width}}| {item['rentals']:,}대")
+
+    highest_demand, lowest_demand = rank_hourly_predictions(hourly_predictions)
+    print("\n예상 수요가 가장 높은 시간대 3개:")
+    for item in highest_demand:
+        print(f"- {item['hour']:02d}시: {item['rentals']:,}대")
+    print("예상 수요가 가장 낮은 시간대 3개:")
+    for item in lowest_demand:
+        print(f"- {item['hour']:02d}시: {item['rentals']:,}대")
+
+    total_demand = sum(item["rentals"] for item in hourly_predictions)
+    average_demand = total_demand / len(hourly_predictions)
+    print(f"\n24시간 예상 대여 건수 합계: {total_demand:,}대")
+    print(f"시간당 평균 예상 대여 건수: {average_demand:,.2f}대")
+    print(
+        "안내: 하루 동안 날씨가 일정하다고 가정한 시뮬레이션입니다. "
+        "실제 미래 수요나 개별 대여소의 자전거 재고를 보장하지 않습니다."
+    )
+    print("=" * 58)
+
+
 def run_menu(model, metadata):
     """사용자에게 기능 메뉴를 보여주고 선택한 기능을 실행합니다."""
     print("=" * 42)
@@ -300,6 +417,7 @@ def run_menu(model, metadata):
     while True:
         print("\n메인 메뉴")
         print("1. 시간당 자전거 이용량 예측")
+        print("2. 시간대별 수요 비교")
         print("0. 프로그램 종료")
         choice = input("메뉴를 선택하세요: ").strip()
 
@@ -311,7 +429,16 @@ def run_menu(model, metadata):
             predicted_count = predict_rentals(model, input_values, metadata)
             display_result(input_values, predicted_count)
             continue
-        print("입력 오류: 1 또는 0을 선택해 주세요.")
+        if choice == "2":
+            shared_inputs = collect_comparison_inputs(metadata)
+            hourly_predictions = predict_hourly_demand(
+                model,
+                shared_inputs,
+                metadata,
+            )
+            display_hourly_comparison(shared_inputs, hourly_predictions)
+            continue
+        print("입력 오류: 1, 2 또는 0을 선택해 주세요.")
 
 
 def main():
