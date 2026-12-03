@@ -1,0 +1,71 @@
+{
+  "input_features": [
+    "Hour",
+    "Temperature(°C)",
+    "Humidity(%)",
+    "Wind speed (m/s)",
+    "Rainfall(mm)",
+    "Snowfall (cm)",
+    "Seasons",
+    "Holiday",
+    "Weekday"
+  ],
+  "data_types": {
+    "Hour": "int64",
+    "Temperature(°C)": "float64",
+    "Humidity(%)": "int64",
+    "Wind speed (m/s)": "float64",
+    "Rainfall(mm)": "float64",
+    "Snowfall (cm)": "float64",
+    "Seasons": "str",
+    "Holiday": "str",
+    "Weekday": "str"
+  },
+  "categorical_values": {
+    "Seasons": [
+      "Autumn",
+      "Spring",
+      "Summer",
+      "Winter"
+    ],
+    "Holiday": [
+      "Holiday",
+      "No Holiday"
+    ],
+    "Weekday": [
+      "Friday",
+      "Monday",
+      "Saturday",
+      "Sunday",
+      "Thursday",
+      "Tuesday",
+      "Wednesday"
+    ]
+  },
+  "numeric_training_ranges": {
+    "Hour": {
+      "min": 0.0,
+      "max": 23.0
+    },
+    "Temperature(°C)": {
+      "min": -17.5,
+      "max": 39.4
+    },
+    "Humidity(%)": {
+      "min": 0.0,
+      "max": 98.0
+    },
+    "Wind speed (m/s)": {
+      "min": 0.0,
+      "max": 7.4
+    },
+    "Rainfall(mm)": {
+      "min": 0.0,
+      "max": 35.0
+    },
+    "Snowfall (cm)": {
+      "min": 0.0,
+      "max": 8.8
+    }
+  }
+}

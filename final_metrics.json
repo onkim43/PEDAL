@@ -1,0 +1,21 @@
+{
+  "baseline_random_forest_cv_r2": 0.9117876568120845,
+  "tuned_random_forest_cv_r2": 0.9117911013617727,
+  "tuned_random_forest_best_parameters": {
+    "regressor__n_estimators": 100,
+    "regressor__min_samples_split": 5,
+    "regressor__min_samples_leaf": 1,
+    "regressor__max_features": 0.7,
+    "regressor__max_depth": 20
+  },
+  "selected_model": "Tuned Random Forest",
+  "final_test_metrics": {
+    "r2": 0.8945612697999341,
+    "mae": 119.70394146543222,
+    "rmse": 203.56715673513585
+  },
+  "data_counts": {
+    "train": 6772,
+    "test": 1693
+  }
+}
