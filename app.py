@@ -148,7 +148,7 @@ def read_number(prompt, minimum, maximum, require_integer=False):
         return value
 
 
-def collect_weather_inputs(metadata):
+def collect_weather_inputs(metadata, scenario_label=""):
     """기상값을 확인하고 학습 범위 밖의 값은 사용자에게 선택을 받습니다."""
     while True:
         weather_values = {}
@@ -163,7 +163,7 @@ def collect_weather_inputs(metadata):
                 "Snowfall (cm)": "cm",
             }[column]
             weather_values[column] = read_number(
-                f"{label} ({unit})을(를) 입력하세요: ",
+                f"{scenario_label}{label} ({unit})을(를) 입력하세요: ",
                 minimum,
                 maximum,
                 require_integer=integer_input,
@@ -178,7 +178,7 @@ def collect_weather_inputs(metadata):
         if not out_of_training_range:
             return weather_values
 
-        print("\n경고: 다음 입력은 학습 데이터의 범위를 벗어납니다.")
+        print(f"\n{scenario_label}경고: 다음 입력은 학습 데이터의 범위를 벗어납니다.")
         for column, value, training_range in out_of_training_range:
             print(
                 f"- {DISPLAY_NAMES[column]} {value:g}: "
@@ -187,7 +187,9 @@ def collect_weather_inputs(metadata):
         print("입력값이 물리적으로 가능한 범위 안에 있으므로 계속할 수 있습니다.")
 
         while True:
-            choice = input("1. 계속 진행  2. 기상값 다시 입력: ").strip()
+            choice = input(
+                f"{scenario_label}1. 계속 진행  2. 기상값 다시 입력: "
+            ).strip()
             if choice == "1":
                 return weather_values
             if choice == "2":
@@ -246,6 +248,20 @@ def collect_comparison_inputs(metadata):
     }
 
 
+def collect_scenario_context(metadata):
+    """날씨 시나리오에 공통으로 적용할 날짜, 시간과 공휴일을 입력받습니다."""
+    date_text, date_features = read_date_input(metadata)
+    hour = read_number("시간을 입력하세요 (0~23): ", 0, 23, require_integer=True)
+    holiday = collect_holiday_input(metadata)
+    return {
+        "Hour": hour,
+        "Seasons": date_features["Seasons"],
+        "Holiday": holiday,
+        "Weekday": date_features["Weekday"],
+        "_date": date_features["date"],
+    }
+
+
 def build_model_input(input_values, metadata):
     """모델 열 이름, 열 순서와 자료형에 맞춘 한 행의 DataFrame을 만듭니다."""
     columns = {}
@@ -276,6 +292,35 @@ def predict_hourly_demand(model, shared_inputs, metadata):
             }
         )
     return hourly_predictions
+
+
+def compare_weather_scenarios(
+    model,
+    common_inputs,
+    weather_a,
+    weather_b,
+    metadata,
+):
+    """공통 조건을 유지하면서 두 날씨 시나리오의 예측과 차이를 계산합니다."""
+    scenario_a_inputs = {**common_inputs, **weather_a}
+    scenario_b_inputs = {**common_inputs, **weather_b}
+    prediction_a = predict_rentals(model, scenario_a_inputs, metadata)
+    prediction_b = predict_rentals(model, scenario_b_inputs, metadata)
+    difference = prediction_b - prediction_a
+    change_percent = (
+        None
+        if prediction_a == 0
+        else difference / prediction_a * 100
+    )
+    return {
+        "common_inputs": common_inputs,
+        "weather_a": weather_a,
+        "weather_b": weather_b,
+        "prediction_a": prediction_a,
+        "prediction_b": prediction_b,
+        "difference": difference,
+        "change_percent": change_percent,
+    }
 
 
 def rank_hourly_predictions(hourly_predictions):
@@ -407,6 +452,104 @@ def display_hourly_comparison(shared_inputs, hourly_predictions):
     print("=" * 58)
 
 
+def display_weather_scenario_comparison(comparison):
+    """두 날씨 시나리오의 입력과 예측값, 변화량을 나란히 출력합니다."""
+    common_inputs = comparison["common_inputs"]
+    season_labels = {
+        "Spring": "봄",
+        "Summer": "여름",
+        "Autumn": "가을",
+        "Winter": "겨울",
+    }
+    weekday_labels = {
+        "Monday": "월요일",
+        "Tuesday": "화요일",
+        "Wednesday": "수요일",
+        "Thursday": "목요일",
+        "Friday": "금요일",
+        "Saturday": "토요일",
+        "Sunday": "일요일",
+    }
+    holiday_label = (
+        "공휴일" if common_inputs["Holiday"] == "Holiday" else "공휴일 아님"
+    )
+
+    print("\n" + "=" * 66)
+    print(
+        f"공통 조건: {common_inputs['_date']:%Y-%m-%d} "
+        f"({weekday_labels[common_inputs['Weekday']]}, "
+        f"{season_labels[common_inputs['Seasons']]}), "
+        f"{common_inputs['Hour']}시, {holiday_label}"
+    )
+    print("\n시나리오별 입력 및 예상 대여량")
+    print(f"{'조건':<18} {'시나리오 A (기준)':>20} {'시나리오 B (비교)':>20}")
+    print("-" * 62)
+
+    unit_by_column = {
+        "Temperature(°C)": "°C",
+        "Humidity(%)": "%",
+        "Wind speed (m/s)": "m/s",
+        "Rainfall(mm)": "mm",
+        "Snowfall (cm)": "cm",
+    }
+    for column, label in DISPLAY_NAMES.items():
+        value_a = comparison["weather_a"][column]
+        value_b = comparison["weather_b"][column]
+        formatted_a = f"{value_a:g} {unit_by_column[column]}"
+        formatted_b = f"{value_b:g} {unit_by_column[column]}"
+        print(
+            f"{label:<18} {formatted_a:>20} {formatted_b:>20}"
+        )
+    prediction_a_text = f"{comparison['prediction_a']:,}대"
+    prediction_b_text = f"{comparison['prediction_b']:,}대"
+    print(
+        f"{'예상 대여 건수':<18} {prediction_a_text:>20} "
+        f"{prediction_b_text:>20}"
+    )
+
+    maximum_demand = max(comparison["prediction_a"], comparison["prediction_b"])
+    bar_width = 40
+    print("\n예상 수요 비교 (두 예측값의 최댓값 기준 정규화)")
+    for label, prediction in (
+        ("A", comparison["prediction_a"]),
+        ("B", comparison["prediction_b"]),
+    ):
+        if maximum_demand == 0:
+            bar_length = 0
+        else:
+            bar_length = round(prediction / maximum_demand * bar_width)
+        bar = "#" * bar_length
+        print(f"시나리오 {label} |{bar:<{bar_width}}| {prediction:,}대")
+
+    difference = comparison["difference"]
+    print(f"\n예상 대여량 차이 (B-A): {difference:+,}대")
+    if comparison["change_percent"] is None:
+        print("수요 변화율: 기준 시나리오 A의 예측이 0대여서 계산할 수 없습니다.")
+    else:
+        print(f"수요 변화율: {comparison['change_percent']:+.2f}%")
+
+    if difference > 0:
+        interpretation = (
+            f"시나리오 B의 예상 수요가 A보다 {difference:,}대 증가합니다."
+        )
+    elif difference < 0:
+        interpretation = (
+            f"시나리오 B의 예상 수요가 A보다 {abs(difference):,}대 감소합니다."
+        )
+    else:
+        interpretation = "두 시나리오의 예상 수요 변화가 없습니다."
+    print(f"해석: {interpretation}")
+    print(
+        "안내: 이 비교는 여러 기상 조건에 대한 모델의 예측이며, "
+        "실제 인과관계를 증명하지 않습니다."
+    )
+    print(
+        "2017~2018년 과거 데이터 기반의 정상 운영 시 수요 추정이며, "
+        "현재 실제 수요나 개별 대여소의 자전거 재고를 보장하지 않습니다."
+    )
+    print("=" * 66)
+
+
 def run_menu(model, metadata):
     """사용자에게 기능 메뉴를 보여주고 선택한 기능을 실행합니다."""
     print("=" * 42)
@@ -418,6 +561,7 @@ def run_menu(model, metadata):
         print("\n메인 메뉴")
         print("1. 시간당 자전거 이용량 예측")
         print("2. 시간대별 수요 비교")
+        print("3. 날씨 변화에 따른 수요 분석")
         print("0. 프로그램 종료")
         choice = input("메뉴를 선택하세요: ").strip()
 
@@ -438,7 +582,22 @@ def run_menu(model, metadata):
             )
             display_hourly_comparison(shared_inputs, hourly_predictions)
             continue
-        print("입력 오류: 1, 2 또는 0을 선택해 주세요.")
+        if choice == "3":
+            common_inputs = collect_scenario_context(metadata)
+            print("\n시나리오 A: 기준 날씨")
+            weather_a = collect_weather_inputs(metadata, "시나리오 A - ")
+            print("\n시나리오 B: 비교 날씨")
+            weather_b = collect_weather_inputs(metadata, "시나리오 B - ")
+            comparison = compare_weather_scenarios(
+                model,
+                common_inputs,
+                weather_a,
+                weather_b,
+                metadata,
+            )
+            display_weather_scenario_comparison(comparison)
+            continue
+        print("입력 오류: 1, 2, 3 또는 0을 선택해 주세요.")
 
 
 def main():
